@@ -1,0 +1,186 @@
+{
+  "name": "智能新品监控助手",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "每周检查一次",
+      "position": [0, 112],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "smart-monitor",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook触发",
+      "position": [0, -96],
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const topics = [\n  {\n    id: 'haval-h5',\n    name: '哈弗H5混动版',\n    icon: '🚗',\n    query: '哈弗H5 混动 新能源 HEV PHEV 发布 上市',\n    prompt: '分析哈弗H5混动版的发布情况，是否有明确的发布时间或最新进展？'\n  },\n  {\n    id: 'ebike-range-extender',\n    name: '两轮增程摩托车',\n    icon: '🏍️',\n    query: '两轮电动车 增程 摩托车 新品 发布 2024 2025',\n    prompt: '分析两轮电动增程摩托车的最新产品动态，有哪些新品发布或即将发布？'\n  }\n];\nreturn topics.map(topic => ({ json: topic }));"
+      },
+      "id": "define-topics",
+      "name": "定义监控主题",
+      "position": [256, 0],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "url": "https://serpapi.com/search",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "engine", "value": "google" },
+            { "name": "q", "value": "={{ $json.query }}" },
+            { "name": "api_key", "value": "YOUR_SERPAPI_KEY" },
+            { "name": "gl", "value": "cn" },
+            { "name": "hl", "value": "zh-cn" },
+            { "name": "num", "value": "10" },
+            { "name": "tbs", "value": "qdr:w" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "search-api",
+      "name": "搜索各主题",
+      "position": [512, 0],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "parameters": {
+        "jsCode": "// 获取所有输入项和所有主题\nconst allInputs = $input.all();\nconst allTopics = $('定义监控主题').all();\nconst results = [];\n\nfor (let i = 0; i < allInputs.length; i++) {\n  const input = allInputs[i];\n  const topic = allTopics[i]?.json || {};\n  const searchResults = input.json.organic_results || [];\n  \n  let searchText = '';\n  for (let j = 0; j < Math.min(searchResults.length, 5); j++) {\n    const result = searchResults[j];\n    searchText += (j + 1) + '. ' + result.title + ' - ' + (result.snippet || '') + ' ';\n  }\n  \n  results.push({\n    json: {\n      id: topic.id,\n      name: topic.name,\n      icon: topic.icon,\n      query: topic.query,\n      prompt: topic.prompt,\n      searchResults: searchText || '无搜索结果',\n      resultCount: searchResults.length,\n      searchDate: new Date().toLocaleString('zh-CN')\n    }\n  });\n}\n\nreturn results;"
+      },
+      "id": "process-results",
+      "name": "处理搜索结果",
+      "position": [752, 0],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Authorization", "value": "Bearer YOUR_DEEPSEEK_API_KEY" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "model", "value": "deepseek-chat" },
+            { "name": "messages", "value": "={{ [{\"role\": \"system\", \"content\": \"你是一个产品发布信息分析助手。请分析搜索结果，判断是否有值得关注的新消息。回复必须是JSON格式：{hasNews: true/false, summary: 分析摘要}。如果有新品发布、上市时间、重要更新等信息，hasNews为true；如果只是旧闻或无实质内容，hasNews为false。\"}, {\"role\": \"user\", \"content\": \"主题：\" + $json.name + \" \" + $json.prompt + \" 搜索结果：\" + $json.searchResults}] }}" },
+            { "name": "=temperature", "value": "={{ 0.3 }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "ai-analyze",
+      "name": "AI分析判断",
+      "position": [1008, 0],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "parameters": {
+        "jsCode": "// 获取所有输入项和所有处理后的主题\nconst allInputs = $input.all();\nconst allProcessed = $('处理搜索结果').all();\nconst results = [];\n\nfor (let i = 0; i < allInputs.length; i++) {\n  const input = allInputs[i];\n  const topic = allProcessed[i]?.json || {};\n  \n  let aiContent = '';\n  try {\n    aiContent = input.json.choices[0].message.content;\n  } catch (e) {\n    aiContent = '分析失败';\n  }\n  \n  let hasNews = false;\n  let summary = '暂无新消息';\n  try {\n    const jsonMatch = aiContent.match(/\\{[\\s\\S]*\\}/);\n    if (jsonMatch) {\n      const parsed = JSON.parse(jsonMatch[0]);\n      hasNews = parsed.hasNews === true;\n      summary = parsed.summary || '暂无新消息';\n    }\n  } catch (e) {\n    hasNews = !aiContent.includes('暂无') && !aiContent.includes('没有新');\n    summary = aiContent;\n  }\n  \n  results.push({\n    json: {\n      id: topic.id,\n      name: topic.name,\n      icon: topic.icon,\n      hasNews: hasNews,\n      summary: summary,\n      resultCount: topic.resultCount,\n      searchDate: topic.searchDate\n    }\n  });\n}\n\nreturn results;"
+      },
+      "id": "extract-analysis",
+      "name": "提取分析结果",
+      "position": [1264, 0],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const allItems = $input.all();\nconst searchDate = allItems[0]?.json.searchDate || new Date().toLocaleString('zh-CN');\nconst withNews = allItems.filter(item => item.json.hasNews);\nconst withoutNews = allItems.filter(item => !item.json.hasNews);\n\nlet newsHtml = '';\nfor (const item of withNews) {\n  const t = item.json;\n  newsHtml += '<div class=\"topic-box news\"><h3>' + t.icon + ' ' + t.name + ' <span class=\"badge new\">有新消息</span></h3><div class=\"summary\">' + t.summary.replace(/\\n/g, '<br>') + '</div></div>';\n}\n\nlet noNewsHtml = '';\nif (withoutNews.length > 0) {\n  const names = withoutNews.map(item => item.json.icon + ' ' + item.json.name).join('、');\n  noNewsHtml = '<p class=\"no-news\">以下主题本周暂无新消息：' + names + '</p>';\n}\n\n// 只有当有新消息时才发送邮件\nconst shouldSend = withNews.length > 0;\n\nreturn {\n  shouldSend: shouldSend,\n  newsCount: withNews.length,\n  totalCount: allItems.length,\n  newsHtml: newsHtml,\n  noNewsHtml: noNewsHtml,\n  searchDate: searchDate\n};"
+      },
+      "id": "aggregate-results",
+      "name": "汇总结果",
+      "position": [1504, 0],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.shouldSend }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "check-news",
+      "name": "有新消息?",
+      "position": [1760, 0],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "fromEmail": "your-email@example.com",
+        "toEmail": "your-email@example.com",
+        "subject": "=【智能监控】本周有 {{ $json.newsCount }} 个主题有新消息 - {{ $json.searchDate }}",
+        "html": "=<html><head><style>body{font-family:Arial,sans-serif;line-height:1.8;color:#333;max-width:800px;margin:0 auto;padding:20px}.header{background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);color:white;padding:20px;border-radius:10px 10px 0 0;text-align:center}.content{background:#f9f9f9;padding:20px;border-radius:0 0 10px 10px}.topic-box{background:white;padding:15px;margin:15px 0;border-radius:8px;border:1px solid #ddd}.topic-box.news{border-left:4px solid #28a745}.topic-box h3{margin:0 0 10px 0;color:#333}.badge{font-size:12px;padding:2px 8px;border-radius:10px;margin-left:10px}.badge.new{background:#28a745;color:white}.summary{color:#555;line-height:1.8}.no-news{color:#888;font-style:italic;margin-top:20px}.footer{text-align:center;margin-top:20px;color:#666;font-size:12px}h1{margin:0;font-size:24px}</style></head><body><div class=\"header\"><h1>📊 智能新品监控报告</h1><p style=\"margin:10px 0 0 0\">{{ $json.searchDate }} | 共监控 {{ $json.totalCount }} 个主题</p></div><div class=\"content\">{{ $json.newsHtml }}{{ $json.noNewsHtml }}<div class=\"footer\"><p>本报告由 n8n + DeepSeek AI 自动生成</p></div></div></body></html>",
+        "options": {}
+      },
+      "id": "send-email",
+      "name": "发送邮件",
+      "position": [2000, -96],
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1
+    },
+    {
+      "parameters": {
+        "jsCode": "return { message: '本周所有监控主题均无新消息，跳过发送邮件', searchDate: $json.searchDate, totalCount: $json.totalCount };"
+      },
+      "id": "skip-email",
+      "name": "跳过发送",
+      "position": [2000, 112],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "AI分析判断": { "main": [[{ "index": 0, "node": "提取分析结果", "type": "main" }]] },
+    "Webhook触发": { "main": [[{ "index": 0, "node": "定义监控主题", "type": "main" }]] },
+    "处理搜索结果": { "main": [[{ "index": 0, "node": "AI分析判断", "type": "main" }]] },
+    "定义监控主题": { "main": [[{ "index": 0, "node": "搜索各主题", "type": "main" }]] },
+    "提取分析结果": { "main": [[{ "index": 0, "node": "汇总结果", "type": "main" }]] },
+    "搜索各主题": { "main": [[{ "index": 0, "node": "处理搜索结果", "type": "main" }]] },
+    "有新消息?": { "main": [[{ "index": 0, "node": "发送邮件", "type": "main" }], [{ "index": 0, "node": "跳过发送", "type": "main" }]] },
+    "每周检查一次": { "main": [[{ "index": 0, "node": "定义监控主题", "type": "main" }]] },
+    "汇总结果": { "main": [[{ "index": 0, "node": "有新消息?", "type": "main" }]] }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
